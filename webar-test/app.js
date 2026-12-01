@@ -51,7 +51,7 @@ const palletModule = () => {
       status('Loading pallet…')
       new GLTFLoader().load(MODEL_URL, (gltf) => {
         root.add(gltf.scene)
-        status('Point at the floor. Tap to move · Twist with two fingers to rotate')
+        status('Drag the pallet to move it · Twist with two fingers to rotate')
         // First placement: on the floor straight ahead of the camera
         const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.y = 0
         if (dir.lengthSq() < 1e-4) dir.set(0, 0, -1)
@@ -60,14 +60,37 @@ const palletModule = () => {
       }, (e) => { if (e.total) status(`Loading pallet… ${Math.round(100 * e.loaded / e.total)}%`) },
       () => status('Could not load the pallet model.'))
 
-      // Gestures: one-finger tap = move to that spot on the floor; two-finger twist = rotate
-      let tapStart = null, twist = null
+      // Gestures (like AR Quick Look):
+      //   one finger on the pallet  -> drag it along the floor
+      //   two fingers               -> twist to rotate
+      //   tap on empty floor        -> move the pallet there
+      const box = new THREE.Box3()
+      const floorPoint = (cx, cy) => {
+        ndc.set((cx / window.innerWidth) * 2 - 1, -(cy / window.innerHeight) * 2 + 1)
+        ray.setFromCamera(ndc, camera)
+        return ray.ray.intersectPlane(ground, hit) ? hit.clone() : null
+      }
+      const onPallet = (cx, cy) => {
+        if (!root || !root.visible) return false
+        ndc.set((cx / window.innerWidth) * 2 - 1, -(cy / window.innerHeight) * 2 + 1)
+        ray.setFromCamera(ndc, camera)
+        box.setFromObject(root).expandByScalar(0.15)       // a little slack so it's easy to grab
+        return ray.ray.intersectsBox(box)
+      }
+      let tapStart = null, twist = null, drag = null
       canvas.addEventListener('touchstart', (e) => {
-        if (e.touches.length === 1) tapStart = {x: e.touches[0].clientX, y: e.touches[0].clientY, t: performance.now()}
-        if (e.touches.length === 2 && root) {
+        if (!root || !root.children.length) return
+        if (e.touches.length === 1) {
+          const t = e.touches[0]
+          tapStart = {x: t.clientX, y: t.clientY, time: performance.now()}
+          if (onPallet(t.clientX, t.clientY)) {
+            const p = floorPoint(t.clientX, t.clientY)
+            if (p) drag = {dx: root.position.x - p.x, dz: root.position.z - p.z}
+          }
+        } else if (e.touches.length === 2) {
           const [a, b] = e.touches
           twist = {angle: Math.atan2(b.clientY - a.clientY, b.clientX - a.clientX), start: root.rotation.y}
-          tapStart = null
+          drag = null; tapStart = null
         }
       }, {passive: true})
       canvas.addEventListener('touchmove', (e) => {
@@ -76,22 +99,29 @@ const palletModule = () => {
           const [a, b] = e.touches
           const ang = Math.atan2(b.clientY - a.clientY, b.clientX - a.clientX)
           root.rotation.y = twist.start - (ang - twist.angle)
+        } else if (drag && e.touches.length === 1) {
+          const t = e.touches[0], p = floorPoint(t.clientX, t.clientY)
+          if (p && Math.hypot(p.x - camera.position.x, p.z - camera.position.z) < 12) {
+            root.position.x = p.x + drag.dx; root.position.z = p.z + drag.dz
+          }
         }
       }, {passive: false})
       canvas.addEventListener('touchend', (e) => {
         if (e.touches.length < 2) twist = null
-        if (!tapStart || !root || !root.children.length) return
-        const t = e.changedTouches[0]
-        const moved = Math.hypot(t.clientX - tapStart.x, t.clientY - tapStart.y)
-        if (moved < 12 && performance.now() - tapStart.t < 400) {
-          ndc.set((t.clientX / window.innerWidth) * 2 - 1, -(t.clientY / window.innerHeight) * 2 + 1)
-          ray.setFromCamera(ndc, camera)
-          if (ray.ray.intersectPlane(ground, hit)) {
-            const d = Math.hypot(hit.x - camera.position.x, hit.z - camera.position.z)
-            if (d < 12) placeAt(hit.x, hit.z, camera)
+        if (e.touches.length === 0) {
+          const wasDrag = !!drag; drag = null
+          if (tapStart && !wasDrag) {
+            const t = e.changedTouches[0]
+            const moved = Math.hypot(t.clientX - tapStart.x, t.clientY - tapStart.y)
+            if (moved < 12 && performance.now() - tapStart.time < 400) {
+              const p = floorPoint(t.clientX, t.clientY)
+              if (p && Math.hypot(p.x - camera.position.x, p.z - camera.position.z) < 12) {
+                root.position.set(p.x, 0, p.z)
+              }
+            }
           }
+          tapStart = null
         }
-        tapStart = null
       })
     },
   }
