@@ -1,5 +1,5 @@
 // Ultra-Mag pallet: WebAR world-tracking test v2
-// v2 changes vs v1: lighter model, pose smoothing (One Euro filter), scan-then-place flow with a floor reticle.
+// v2 changes vs v1: lighter model, jitter-only pose smoothing (no lag when moving), scan-then-place flow with a floor reticle.
 import * as THREE from 'three'
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
 
@@ -52,8 +52,7 @@ const palletModule = () => {
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), hit = new THREE.Vector3()
   const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)
   // smoothing state
-  const fx = new OneEuro(), fy = new OneEuro(), fz = new OneEuro()
-  const smoothQ = new THREE.Quaternion(); let haveQ = false, lastT = 0
+  const smoothQ = new THREE.Quaternion(), smoothP = new THREE.Vector3(); let haveQ = false
 
   const floorPoint = (cx, cy) => {
     ndc.set((cx / window.innerWidth) * 2 - 1, -(cy / window.innerHeight) * 2 + 1)
@@ -140,19 +139,22 @@ const palletModule = () => {
       })
     },
 
-    // Runs after XR8.Threejs has written this frame's camera pose: smooth it before rendering.
+    // Runs after XR8.Threejs has written this frame's camera pose.
+    // Jitter-only smoothing: tiny frame-to-frame changes (tracking noise while holding still) are damped;
+    // anything bigger than noise passes straight through, so the pallet never lags behind the camera feed.
     onUpdate: () => {
       if (!camera) return
-      const now = performance.now(), dt = lastT ? Math.min(Math.max((now - lastT) / 1000, 1 / 120), 0.1) : 1 / 30
-      lastT = now
-      camera.position.set(fx.filter(camera.position.x, dt), fy.filter(camera.position.y, dt), fz.filter(camera.position.z, dt))
-      if (!haveQ) { smoothQ.copy(camera.quaternion); haveQ = true }
+      const now = performance.now()
+      const ramp = (v, lo, hi) => { const t = Math.min(Math.max((v - lo) / (hi - lo), 0), 1); return t * t * (3 - 2 * t) }
+      if (!haveQ) { smoothQ.copy(camera.quaternion); smoothP.copy(camera.position); haveQ = true }
       else {
-        const ang = smoothQ.angleTo(camera.quaternion)            // radians moved since last frame
-        const speed = ang / dt
-        const a = OneEuro.alpha(1.2 + 0.6 * speed, dt)          // adaptive: heavier smoothing when nearly still
-        smoothQ.slerp(camera.quaternion, a)
-        camera.quaternion.copy(smoothQ)
+        // rotation: noise is well under ~0.15 deg/frame; real movement is more than ~0.3 deg/frame
+        const ang = smoothQ.angleTo(camera.quaternion)
+        smoothQ.slerp(camera.quaternion, 0.35 + 0.65 * ramp(ang, 0.0012, 0.0055))
+        // position: noise is a millimetre or two; real movement is more
+        const d = smoothP.distanceTo(camera.position)
+        smoothP.lerp(camera.position, 0.35 + 0.65 * ramp(d, 0.0008, 0.005))
+        camera.quaternion.copy(smoothQ); camera.position.copy(smoothP)
       }
 
       // ---------- scan-then-place flow ----------
