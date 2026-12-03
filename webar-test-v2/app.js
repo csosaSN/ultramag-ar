@@ -56,7 +56,7 @@ const modelBuffer = (async () => {
     Loader.set('model', 'active', f, `${(got / 1048576).toFixed(1)} / ${(MODEL_BYTES / 1048576).toFixed(1)} MB`)
   }
   const buf = new Uint8Array(got); let o = 0; for (const c of chunks) { buf.set(c, o); o += c.length }
-  Loader.set('model', 'active', 1, 'Preparing…')
+  Loader.set('model', 'done', 1, '')
   return buf.buffer
 })().catch((e) => { Loader.set('model', 'fail', 0, 'Failed'); throw e })
 const status = (t) => { const el = document.getElementById('status'); if (el) el.textContent = t }
