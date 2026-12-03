@@ -28,6 +28,25 @@
     #status{top:calc(env(safe-area-inset-top) + 14px)}
     #brand{bottom:calc(env(safe-area-inset-bottom) + 12px);background:rgba(46,66,99,.85);color:#fff;font-size:9px;line-height:1.5;pointer-events:auto}
     #brand a{color:#8dd8fb}
+    #loader{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 78px);z-index:30;
+            width:min(340px,90vw);background:rgba(255,255,255,.95);border-radius:22px;padding:14px 16px 12px;color:#2e4263;
+            font-family:"DM Mono",ui-monospace,Menlo,monospace;box-shadow:0 10px 30px rgba(20,23,35,.25);pointer-events:none;transition:opacity .5s}
+    #loader.hide{opacity:0}
+    #loader .top{display:flex;justify-content:space-between;align-items:baseline;font-size:11px;letter-spacing:.2px;text-transform:uppercase;margin-bottom:8px}
+    #loader .top b{font-weight:500}
+    .lbar{height:6px;border-radius:6px;background:#d6e3e5;overflow:hidden}
+    .lbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#5293b0,#8dd8fb);border-radius:6px;transition:width .3s}
+    #lsteps{list-style:none;margin:10px 0 0;padding:0;font-size:11px;letter-spacing:.2px;text-transform:uppercase}
+    #lsteps li{display:flex;align-items:center;gap:8px;padding:3px 0;color:rgba(46,66,99,.45)}
+    #lsteps li::before{content:"";width:12px;height:12px;border-radius:50%;border:1.5px solid #b7ced1;box-sizing:border-box;flex:none}
+    #lsteps li span{margin-left:auto}
+    #lsteps li.active{color:#2e4263}
+    #lsteps li.active::before{border-color:#5293b0;border-top-color:transparent;animation:spin .8s linear infinite}
+    #lsteps li.done{color:#2e4263}
+    #lsteps li.done::before{border:0;background:#5293b0 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 6.2l2 2 4-4.4' fill='none' stroke='white' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/12px no-repeat}
+    #lsteps li.fail{color:#e34949}
+    #lsteps li.fail::before{border-color:#e34949}
+    @keyframes spin{to{transform:rotate(360deg)}}
   </style>
 </head>
 <body>
@@ -37,6 +56,16 @@
     Source Naturals® Ultra-Mag™ · WebAR test v2<br>
     World tracking by the XR Engine © 2026 Niantic Spatial, Inc. Used under the
     <a href="XR-ENGINE-LICENSE.txt" target="_blank" rel="noopener">XR Engine License Agreement</a>, provided “as is” without warranty.
+  </div>
+  <div id="loader">
+    <div class="top"><b id="ltitle">Getting ready</b><span id="lpct">0%</span></div>
+    <div class="lbar"><i id="lfill"></i></div>
+    <ol id="lsteps">
+      <li data-k="engine">Loading AR engine<span></span></li>
+      <li data-k="camera">Starting camera<span></span></li>
+      <li data-k="model">Downloading 3D model<span></span></li>
+      <li data-k="tracking">Scanning the floor<span></span></li>
+    </ol>
   </div>
   <script type="module" src="app.js"></script>
 </body>

@@ -6,6 +6,59 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
 window.THREE = THREE
 
 const MODEL_URL = 'pallet.glb'
+const MODEL_BYTES = 7812260          // uncompressed size (GitHub serves it gzipped, so Content-Length can't be trusted)
+
+// ---------- staged loading panel ----------
+const Loader = (() => {
+  const W = {engine: 0.35, camera: 0.10, model: 0.45, tracking: 0.10}
+  const prog = {engine: 0, camera: 0, model: 0, tracking: 0}
+  const el = (k) => document.querySelector(`#lsteps li[data-k="${k}"]`)
+  let hidden = false, engineTimer = null
+  const render = () => {
+    const total = Object.keys(W).reduce((a, k) => a + W[k] * prog[k], 0)
+    const pct = Math.round(100 * total)
+    const f = document.getElementById('lfill'), t = document.getElementById('lpct')
+    if (f) f.style.width = pct + '%'
+    if (t) t.textContent = pct + '%'
+  }
+  const set = (k, state, frac, note) => {
+    const li = el(k); if (!li) return
+    li.classList.remove('active', 'done', 'fail'); if (state) li.classList.add(state)
+    if (frac !== undefined) prog[k] = Math.max(prog[k], Math.min(frac, 1))
+    if (state === 'done') prog[k] = 1
+    if (note !== undefined) li.querySelector('span').textContent = note
+    render()
+  }
+  const title = (t) => { const e = document.getElementById('ltitle'); if (e) e.textContent = t }
+  const hide = () => { if (hidden) return; hidden = true; const l = document.getElementById('loader'); if (l) { l.classList.add('hide'); setTimeout(() => l.remove(), 600) } }
+  // The engine download has no byte progress we can read, so ease towards 90% until it reports ready.
+  const engineStart = () => {
+    set('engine', 'active', 0.05)
+    const t0 = performance.now()
+    engineTimer = setInterval(() => { prog.engine = Math.min(0.9, 1 - Math.exp(-(performance.now() - t0) / 2500)); render() }, 150)
+  }
+  const engineDone = () => { clearInterval(engineTimer); set('engine', 'done', 1, '') }
+  return {set, title, hide, engineStart, engineDone}
+})()
+if (!navigator.maxTouchPoints) Loader.hide()   // desktop shows 8th Wall's "open on your phone" page instead
+Loader.engineStart()
+
+// Start downloading the model straight away, in parallel with the AR engine and camera start-up.
+const modelBuffer = (async () => {
+  Loader.set('model', 'active', 0, '0%')
+  const res = await fetch(MODEL_URL)
+  if (!res.ok || !res.body) { const b = await res.arrayBuffer(); Loader.set('model', 'done', 1, ''); return b }
+  const reader = res.body.getReader(), chunks = []; let got = 0
+  for (;;) {
+    const {done, value} = await reader.read(); if (done) break
+    chunks.push(value); got += value.length
+    const f = Math.min(got / MODEL_BYTES, 1)
+    Loader.set('model', 'active', f, `${(got / 1048576).toFixed(1)} / ${(MODEL_BYTES / 1048576).toFixed(1)} MB`)
+  }
+  const buf = new Uint8Array(got); let o = 0; for (const c of chunks) { buf.set(c, o); o += c.length }
+  Loader.set('model', 'active', 1, 'Preparing…')
+  return buf.buffer
+})().catch((e) => { Loader.set('model', 'fail', 0, 'Failed'); throw e })
 const status = (t) => { const el = document.getElementById('status'); if (el) el.textContent = t }
 
 const makeShadow = () => {
@@ -34,7 +87,7 @@ const makeReticle = () => {
 
 const palletModule = () => {
   let scene, camera, root, reticle, canvasEl
-  let ready = false, placed = false, normalSince = 0, startedAt = 0
+  let ready = false, placed = false, normalSince = 0, startedAt = 0, trackingReady = false
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), hit = new THREE.Vector3()
   const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)
   // smoothing state
@@ -58,6 +111,11 @@ const palletModule = () => {
 
   return {
     name: 'ultramag-pallet-v2',
+    onCameraStatusChange: ({status: st}) => {
+      if (st === 'requesting') Loader.set('camera', 'active', 0.3, 'Allow access')
+      else if (st === 'hasStream' || st === 'hasVideo') Loader.set('camera', 'done', 1, '')
+      else if (st === 'failed') { Loader.set('camera', 'fail', 0, 'Blocked'); Loader.title('Camera access needed') }
+    },
     listeners: [{
       event: 'reality.trackingstatus',
       process: ({detail}) => {
@@ -75,10 +133,13 @@ const palletModule = () => {
       root = new THREE.Group(); root.visible = false; scene.add(root); root.add(makeShadow())
       reticle = makeReticle(); scene.add(reticle)
       startedAt = performance.now()
+      Loader.set('camera', 'done', 1, '')
+      Loader.set('tracking', 'active', 0.1, '')
       status('Loading pallet…')
-      new GLTFLoader().load(MODEL_URL, (gltf) => { root.add(gltf.scene); ready = true },
-        (e) => { if (e.total) status(`Loading pallet… ${Math.round(100 * e.loaded / e.total)}%`) },
-        () => status('Could not load the pallet model.'))
+      modelBuffer.then((buf) => new GLTFLoader().parse(buf, '', (gltf) => {
+        root.add(gltf.scene); ready = true; Loader.set('model', 'done', 1, '')
+      }, () => { Loader.set('model', 'fail', 0, 'Failed'); status('Could not load the pallet model.') }))
+        .catch(() => status('Could not load the pallet model.'))
 
       // ---------- gestures ----------
       const box = new THREE.Box3()
@@ -133,10 +194,14 @@ const palletModule = () => {
       if (placed || !ready) return
       const stable = normalSince && now - normalSince > 1200
       const fallback = now - startedAt > 6000          // some devices never report status; don't get stuck
-      if (!stable && !fallback) { status('Move your phone slowly to scan the floor…'); reticle.visible = false; return }
+      if (!stable && !fallback) {
+        status('Move your phone slowly to scan the floor…'); reticle.visible = false
+        Loader.set('tracking', 'active', normalSince ? 0.6 : 0.3, ''); return
+      }
       const p = centerFloor()
       if (near(p)) {
         reticle.position.set(p.x, 0.005, p.z); reticle.visible = true
+        if (!trackingReady) { trackingReady = true; Loader.set('tracking', 'done', 1, ''); Loader.title('Ready'); setTimeout(Loader.hide, 900) }
         const s = 1 + 0.04 * Math.sin(now / 250); reticle.scale.set(s, 1, s)
         status('Tap to place the pallet')
       } else { reticle.visible = false; status('Point the camera at the floor') }
@@ -145,6 +210,8 @@ const palletModule = () => {
 }
 
 const onxrloaded = () => {
+  Loader.engineDone()
+  Loader.set('camera', 'active', 0.1, '')
   XR8.XrController.configure({scale: 'absolute'})
   XR8.addCameraPipelineModules([
     XR8.GlTextureRenderer.pipelineModule(),
