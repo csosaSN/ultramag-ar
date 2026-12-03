@@ -90,6 +90,24 @@ const palletModule = () => {
   let ready = false, placed = false, normalSince = 0, startedAt = 0, trackingReady = false
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), hit = new THREE.Vector3()
   const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)
+  // ---------- real floor height from 8th Wall hit tests ----------
+  // The engine's assumed floor (y = 0) can sit above the real floor on some phones, so we measure it.
+  let floorY = 0, floorKnown = false, lastSample = 0
+  const samples = []
+  const sampleFloor = () => {
+    let hits = []
+    try { hits = XR8.XrController.hitTest(0.5, 0.62, ['DETECTED_SURFACE', 'FEATURE_POINT', 'ESTIMATED_SURFACE']) || [] } catch (e) { return }
+    const below = (h) => h.position.y < camera.position.y - 0.5        // ignore table tops, shelves etc.
+    const pick = hits.find((h) => h.type === 'DETECTED_SURFACE' && below(h)) ||
+                 hits.find((h) => h.type === 'FEATURE_POINT' && below(h)) ||
+                 hits.find((h) => h.type === 'ESTIMATED_SURFACE')
+    if (!pick) return
+    samples.push(pick.position.y); if (samples.length > 25) samples.shift()
+    const sorted = [...samples].sort((a, b) => a - b)
+    floorY = sorted[Math.floor(sorted.length / 2)]                      // median: robust to stray points
+    floorKnown = samples.length >= 3
+    ground.constant = -floorY                                            // plane y = floorY
+  }
   // smoothing state
 
   const floorPoint = (cx, cy) => {
@@ -101,7 +119,7 @@ const palletModule = () => {
   const near = (p) => p && Math.hypot(p.x - camera.position.x, p.z - camera.position.z) < 12
 
   const place = (p) => {
-    root.position.set(p.x, 0, p.z)
+    root.position.set(p.x, floorY, p.z)
     const dx = camera.position.x - p.x, dz = camera.position.z - p.z
     root.rotation.y = Math.atan2(dx, dz) - 0.7
     root.visible = true; reticle.visible = false; placed = true
@@ -178,7 +196,7 @@ const palletModule = () => {
           const t = e.changedTouches[0]
           if (Math.hypot(t.clientX - tapStart.x, t.clientY - tapStart.y) < 12 && performance.now() - tapStart.time < 400) {
             if (!placed && reticle.visible) place(reticle.position)
-            else if (placed) { const p = floorPoint(t.clientX, t.clientY); if (near(p)) root.position.set(p.x, 0, p.z) }
+            else if (placed) { const p = floorPoint(t.clientX, t.clientY); if (near(p)) root.position.set(p.x, floorY, p.z) }
           }
         }
         tapStart = null
@@ -191,8 +209,15 @@ const palletModule = () => {
       const now = performance.now()
 
       // ---------- scan-then-place flow ----------
-      if (placed || !ready) return
-      const stable = normalSince && now - normalSince > 1200
+      // keep measuring the real floor (about 6x a second) and settle the pallet onto it
+      if (now - lastSample > 160) { lastSample = now; sampleFloor() }
+      if (placed) {
+        const dy = floorY - root.position.y
+        if (Math.abs(dy) > 0.015) root.position.y += dy * 0.12
+        return
+      }
+      if (!ready) return
+      const stable = normalSince && now - normalSince > 1200 && floorKnown
       const fallback = now - startedAt > 6000          // some devices never report status; don't get stuck
       if (!stable && !fallback) {
         status('Move your phone slowly to scan the floor…'); reticle.visible = false
@@ -200,7 +225,7 @@ const palletModule = () => {
       }
       const p = centerFloor()
       if (near(p)) {
-        reticle.position.set(p.x, 0.005, p.z); reticle.visible = true
+        reticle.position.set(p.x, floorY + 0.005, p.z); reticle.visible = true
         if (!trackingReady) { trackingReady = true; Loader.set('tracking', 'done', 1, ''); Loader.title('Ready'); setTimeout(Loader.hide, 900) }
         const s = 1 + 0.04 * Math.sin(now / 250); reticle.scale.set(s, 1, s)
         status('Tap to place the pallet')
